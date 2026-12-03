@@ -431,3 +431,116 @@ def test_fastembedder_explains_missing_dependency(monkeypatch):
 
     with pytest.raises(RuntimeError, match="pip install fastembed"):
         FastEmbedder()
+
+
+# ------------------------------------------------- interactive console + typos
+def scripted(*answers):
+    """Stand-in for input(): replays answers, records prompts, then hits EOF."""
+    queue = list(answers)
+
+    def read(prompt=""):
+        read.prompts.append(prompt)
+
+        if not queue:
+            raise EOFError
+
+        return queue.pop(0)
+
+    read.prompts = []
+    return read
+
+
+def run_session(monkeypatch, capsys, recommender, *answers):
+    monkeypatch.setattr(recommend_cli, "build_recommender", lambda *a, **k: recommender)
+    read = scripted(*answers)
+    code = recommend_cli.main(["--model", "hashing"], read=read)
+    return code, capsys.readouterr().out, read
+
+
+def test_suggest_finds_mistyped_titles_within_a_medium():
+    rec = cli_recommender()
+    assert [i.title for i in rec.suggest("planets", "manga")] == ["Planetes"]
+    assert [i.title for i in rec.suggest("dunee", "book")] == ["Dune"]
+    assert rec.suggest("dunee", "manga") == []   # Dune is a book
+    assert rec.suggest("zzzzqqq") == []
+
+
+def test_ask_medium_accepts_aliases_and_reprompts(capsys):
+    read = scripted("x", "BOOKS", "m", "", "q")
+    assert recommend_cli.ask_medium(read) == "book"
+    assert "Please type b" in capsys.readouterr().out
+    assert recommend_cli.ask_medium(read) == "manga"
+    assert recommend_cli.ask_medium(read) is None   # Enter quits
+    assert recommend_cli.ask_medium(read) is None   # q quits
+
+
+def test_interactive_session_works_in_both_directions(monkeypatch, capsys):
+    code, out, read = run_session(
+        monkeypatch, capsys, cli_recommender(), "b", "dune", "m", "planetes", "")
+
+    assert code == 0
+    assert "Because you picked: Dune [book]" in out
+    assert "Top 2 manga:" in out
+    assert "Because you picked: Planetes [manga]" in out
+    assert "Top 1 books:" in out
+    assert out.rstrip().endswith("Bye!")
+    assert any("Title of the book" in p for p in read.prompts)
+
+
+def test_title_is_searched_only_in_the_chosen_medium(monkeypatch, capsys):
+    # "dune" is a book, so asking for it as a manga must not find it
+    code, out, _ = run_session(monkeypatch, capsys, cli_recommender(), "m", "dune", "", "")
+
+    assert 'No manga matching "dune"' in out
+    assert "Because you picked" not in out
+
+
+def test_typo_gets_a_suggestion_and_the_user_can_retry(monkeypatch, capsys):
+    _, out, _ = run_session(
+        monkeypatch, capsys, cli_recommender(), "b", "dunee", "dune", "")
+
+    assert 'No book matching "dunee"' in out
+    assert "Did you mean: Dune [book]?" in out
+    assert "Because you picked: Dune [book]" in out
+
+
+def ambiguous_recommender():
+    items = [
+        make_item(1, "book", "Some Book"),
+        make_item(10, "manga", "Berserk"),
+        make_item(11, "manga", "Berserk of Gluttony"),
+        make_item(12, "manga", "Fantasy Quest"),
+        make_item(13, "manga", "Fantasy Saga"),
+    ]
+    return Recommender(items, np.array([angle(n) for n in (0, 5, 10, 15, 20)]))
+
+
+def test_exact_title_is_chosen_without_asking_which(monkeypatch, capsys):
+    _, out, read = run_session(monkeypatch, capsys, ambiguous_recommender(), "m", "berserk", "")
+
+    assert "Because you picked: Berserk [manga]" in out
+    assert not any("Which one?" in p for p in read.prompts)
+
+
+def test_several_matches_ask_which_one(monkeypatch, capsys):
+    _, out, read = run_session(
+        monkeypatch, capsys, ambiguous_recommender(), "m", "fantasy", "2", "")
+
+    assert any("Which one?" in p for p in read.prompts)
+    assert "1. Fantasy Quest [manga]" in out
+    assert "Because you picked: Fantasy Saga [manga]" in out
+
+
+def test_unclear_choice_defaults_to_the_first_match(monkeypatch, capsys):
+    _, out, _ = run_session(
+        monkeypatch, capsys, ambiguous_recommender(), "m", "fantasy", "zzz", "")
+
+    assert "Because you picked: Fantasy Quest [manga]" in out
+
+
+def test_empty_title_goes_back_and_eof_exits_cleanly(monkeypatch, capsys):
+    code, out, read = run_session(monkeypatch, capsys, cli_recommender(), "b", "")
+    # "b", then an empty title (back), then input ends (Ctrl+Z / Ctrl+D)
+
+    assert code == 0 and "Bye!" in out
+    assert sum("book or a manga" in p for p in read.prompts) == 2

@@ -8,6 +8,7 @@ score = desc  * cosine(query, candidate)
 then the top `pool` are diversified with MMR down to k results.
 """
 
+import difflib
 import re
 from collections import namedtuple
 from dataclasses import dataclass
@@ -115,6 +116,22 @@ class Recommender:
 
         ranked.sort()
         return [self.items[n] for _tier, _pop, n in ranked[:limit]]
+
+    def suggest(self, query, media_type=None, limit=3):
+        """Titles that look like a mistyped `query` ("did you mean ...")."""
+        best = {}  # normalized title -> most popular item index with it
+
+        for n, title in enumerate(self.titles):
+            if media_type and self.items[n].media_type != media_type:
+                continue
+
+            if title not in best or self.pop_pct[n] > self.pop_pct[best[title]]:
+                best[title] = n
+
+        close = difflib.get_close_matches(
+            normalize_title(query), list(best), n=limit, cutoff=0.6
+        )
+        return [self.items[best[title]] for title in close]
 
     # --- scoring ----------------------------------------------------------
     def _hub_penalty(self, candidate_type, query_type):
