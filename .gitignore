@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.env
+.venv/
+.pytest_cache/
+
+# Local cache of fetched Open Library descriptions
+data/

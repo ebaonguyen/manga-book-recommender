@@ -1,71 +1,37 @@
-import re
-from bs4 import BeautifulSoup
+"""Raw API records -> the common media record the loader understands."""
+
+from config import MIN_TAG_RANK
+from transformation.text_utils import (
+    clean_description,
+    clean_subjects,
+    normalize_term,
+)
 
 
-def clean_html(text):
-    if not text:
+def _terms(term_type, names):
+    return [{"term_type": term_type, "name": name} for name in names]
+
+
+def transform_book(work):
+    """Open Library work -> common media record."""
+    key = work.get("key")
+    title = work.get("title")
+
+    if not key or not title:
         return None
-
-    return BeautifulSoup(text, "html.parser").get_text(" ", strip=True)
-
-
-def transform_google_books(record):
-    volume_id = record.get("key")
-
-    if not volume_id:
-        return None
-
-    return {
-        "media_type": "book",
-        "source": "google_books",
-        "external_id": volume_id,
-        "title": record.get("title") or "Unknown Title",
-        "description": record.get("description"),
-        "publication_year": record.get("first_publish_year"),
-        "authors": record.get("author_name", []),
-        "languages": record.get("language", []),
-        "edition_count": None,
-        "terms": [
-            {"term_type": "subject", "name": subject}
-            for subject in record.get("subject", [])
-            if subject
-        ],
-        "raw": record
-    }
-
-
-def transform_open_library(record):
-    key = record.get("key")
-
-    if not key:
-        return None
-
-    first_sentence = record.get("first_sentence")
-
-    if isinstance(first_sentence, list):
-        first_sentence = " ".join(first_sentence)
 
     return {
         "media_type": "book",
         "source": "open_library",
         "external_id": key,
-
-        "title": record.get("title") or "Unknown Title",
-        "description": first_sentence,
-
-        "publication_year": record.get("first_publish_year"),
-
-        "authors": record.get("author_name", []),
-        "languages": record.get("language", []),
-        "edition_count": record.get("edition_count"),
-
-        "terms": [
-            {"term_type": "subject", "name": subject}
-            for subject in record.get("subject", [])
-            if subject
-        ],
-
-        "raw": record
+        "title": title.strip(),
+        "description": clean_description(work.get("description")),
+        "publication_year": work.get("first_publish_year"),
+        "authors": work.get("author_name") or [],
+        "languages": work.get("language") or [],
+        "edition_count": work.get("edition_count"),
+        "terms": _terms("subject", clean_subjects(work.get("subject"))),
+        "raw": work,
     }
 
 
@@ -75,45 +41,34 @@ def transform_anilist(record):
     if not manga_id:
         return None
 
-    title_data = record.get("title") or {}
-
-    title = (
-        title_data.get("english")
-        or title_data.get("romaji")
-        or title_data.get("native")
-        or "Unknown Title"
-    )
-
-    description = clean_html(record.get("description"))
-
+    title = record.get("title") or {}
     start_date = record.get("startDate") or {}
 
-    terms = []
+    genres = dict.fromkeys(
+        normalize_term(genre) for genre in record.get("genres") or [] if genre
+    )
+    tags = dict.fromkeys(
+        normalize_term(tag["name"])
+        for tag in record.get("tags") or []
+        if tag.get("name")
+        and not tag.get("isMediaSpoiler")
+        and (tag.get("rank") or 0) >= MIN_TAG_RANK
+    )
 
-    for genre in record.get("genres", []):
-        if genre:
-            terms.append({
-                "term_type": "genre",
-                "name": genre
-            })
-
-    for tag in record.get("tags", []):
-        if tag.get("name") and not tag.get("isMediaSpoiler"):
-            terms.append({
-                "term_type": "tag",
-                "name": tag["name"]
-            })
+    description = clean_description(record.get("description"))
 
     return {
         "media_type": "manga",
         "source": "anilist",
         "external_id": str(manga_id),
-
-        "title": title,
+        "title": (
+            title.get("english")
+            or title.get("romaji")
+            or title.get("native")
+            or "Unknown Title"
+        ),
         "description": description,
-
         "publication_year": start_date.get("year"),
-
         "chapters": record.get("chapters"),
         "volumes": record.get("volumes"),
         "average_score": record.get("averageScore"),
@@ -121,8 +76,6 @@ def transform_anilist(record):
         "favourites": record.get("favourites"),
         "status": record.get("status"),
         "country_of_origin": record.get("countryOfOrigin"),
-
-        "terms": terms,
-
-        "raw": record
+        "terms": _terms("genre", genres) + _terms("tag", tags),
+        "raw": record,
     }
